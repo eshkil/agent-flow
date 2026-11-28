@@ -733,6 +733,8 @@ for (const name of TEST_RUN_SKILLS) {
     assert.match(block, /\*\*один раз\*\*/);
     assert.ok(block.includes('npm test > "$TEST_LOG" 2>&1; echo "exit=$?"; tail -40 "$TEST_LOG"'), 'приклад команди');
     assert.match(block, /grep [^`]*"\$TEST_LOG"/, 'фільтр по файлу');
+    // Окремий файл на сесію: дві локальні сесії без RUNNER_TEMP не перезапишуть лог одна одній.
+    assert.ok(block.includes('TEST_LOG=$(mktemp "${RUNNER_TEMP:-/tmp}/test-log.XXXXXX")'));
     assert.match(block, /Не перезапускай сюїту/);
     assert.match(block, /лише після зміни коду/);
     // Команду тестів задає проєкт; правило лише про збереження й читання виводу.

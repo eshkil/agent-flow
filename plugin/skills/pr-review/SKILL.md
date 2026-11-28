@@ -36,7 +36,7 @@ allowed-tools: Bash(*/bin/kando-session *), Bash(*/bin/kando-session" *)
 - Усю сюїту запускай **один раз** на один стан коду й зберігай вивід у файл, а не в трубу:
 
   ```bash
-  TEST_LOG="${RUNNER_TEMP:-/tmp}/test.log"
+  TEST_LOG=$(mktemp "${RUNNER_TEMP:-/tmp}/test-log.XXXXXX")
   npm test > "$TEST_LOG" 2>&1; echo "exit=$?"; tail -40 "$TEST_LOG"
   ```
 
