@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+// Обгортка повної тестової сюїти з кешем за деревом коміту (#48).
+//
+//   kando-test <команда тестів проєкту>      напр. kando-test npm test
+//   kando-test 'cd backend && npm test'      один аргумент — виконується через sh -c
+//
+// В автоциклі (pr-review → review-triage → pr-review) сюїта часто йде вдруге на тому самому
+// коді. Ключ кешу — `git rev-parse HEAD^{tree}` + тека відносно кореня репо + команда:
+// дерево, а не SHA, бо після rebase без змін у файлах результат той самий.
+// Результат залежить і від того, чого в дереві немає, тож у ключі ще версія Node і змінні
+// REQUIRE_BROWSER (+ імена з KANDO_TEST_KEY_ENV через кому).
+// Кешується лише зелений прогін: червоний може бути збоєм інфраструктури (таймаут під навантаженням,
+// мережа, браузер), і наступне коло пішло б «лагодити» робочий код. Червоне завжди проганяється наново.
+// Брудна робоча копія (`git status --porcelain` не порожній) — кеш не читаємо й не пишемо.
+// Запис — тимчасова тека + rename: читач бачить або повний запис (log, exit, meta), або нічого;
+// з двох паралельних записів лишається перший.
+//
+// Вивід — і при прогоні, і з кешу — у stdout; код виходу — код сюїти.
+// KANDO_TEST_NO_CACHE=1 — перевірити зелене наново; KANDO_TEST_CACHE — тека кешу
+// (за замовчуванням ~/.cache/kando-tests); записи, старші за 7 днів, прибираються.
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn, spawnSync } = require('node:child_process');
+
+const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+const say = msg => process.stdout.write(`kando-test: ${msg}\n`);
+
+function git(args) {
+  const r = spawnSync('git', args, { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : null;
+}
+
+function cacheDir(env) {
+  return env.KANDO_TEST_CACHE || path.join(os.homedir(), '.cache', 'kando-tests');
+}
+
+// Ключ або причина, чому кеш не застосовний.
+function envKey(env) {
+  const names = ['REQUIRE_BROWSER', ...(env.KANDO_TEST_KEY_ENV || '').split(',').map(s => s.trim()).filter(Boolean)];
+  return [process.version, ...[...new Set(names)].sort().map(n => `${n}=${env[n] ?? ''}`)];
+}
+
+function cacheKey(argv, env = process.env) {
+  const tree = git(['rev-parse', 'HEAD^{tree}']);
+  if (tree === null) return { reason: 'не git-репозиторій або немає коміту' };
+  const dirty = git(['status', '--porcelain']);
+  if (dirty === null) return { reason: 'git status не вдався' };
+  if (dirty.trim()) return { reason: 'є незакомічені зміни' };
+  const prefix = (git(['rev-parse', '--show-prefix']) || '').trim();
+  const head = (git(['rev-parse', 'HEAD']) || '').trim();
+  const t = tree.trim();
+  const key = crypto.createHash('sha256').update(JSON.stringify([t, prefix, argv, envKey(env)])).digest('hex').slice(0, 32);
+  return { key, tree: t, head };
+}
+
+function prune(dir, now = Date.now()) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const n of names) {
+    const p = path.join(dir, n);
+    try {
+      if (now - fs.statSync(p).mtimeMs > MAX_AGE_MS) fs.rmSync(p, { recursive: true, force: true });
+    } catch { /* інший процес уже прибрав */ }
+  }
+}
+
+function readEntry(dir) {
+  try {
+    const exit = Number(fs.readFileSync(path.join(dir, 'exit'), 'utf8').trim());
+    const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+    const log = fs.readFileSync(path.join(dir, 'log'));
+    if (!Number.isInteger(exit)) return null;
+    return { exit, meta, log };
+  } catch { return null; }
+}
+
+function writeEntry(dir, entry) {
+  const parent = path.dirname(dir);
+  fs.mkdirSync(parent, { recursive: true });
+  const tmp = fs.mkdtempSync(path.join(parent, `.tmp-${path.basename(dir)}-`));
+  try {
+    fs.writeFileSync(path.join(tmp, 'log'), entry.log);
+    fs.writeFileSync(path.join(tmp, 'meta.json'), JSON.stringify(entry.meta));
+    fs.writeFileSync(path.join(tmp, 'exit'), `${entry.exit}\n`);
+    fs.renameSync(tmp, dir);
+    return true;
+  } catch {
+    // Запис уже є (паралельний прогін встиг першим) або диск недоступний — кеш не обов'язковий.
+    fs.rmSync(tmp, { recursive: true, force: true });
+    return false;
+  }
+}
+
+function describe(meta) {
+  const head = meta.head ? meta.head.slice(0, 7) : '?';
+  return `запуск ${meta.run}, ${meta.at}, коміт ${head}`;
+}
+
+function run(argv) {
+  return new Promise(resolve => {
+    const [cmd, args] = argv.length === 1 ? ['sh', ['-c', `exec 2>&1; ${argv[0]}`]] : ['sh', ['-c', 'exec 2>&1; exec "$@"', 'kando-test', ...argv]];
+    const child = spawn(cmd, args, { stdio: ['inherit', 'pipe', 'inherit'] });
+    const chunks = [];
+    child.stdout.on('data', c => { chunks.push(c); process.stdout.write(c); });
+    child.on('error', e => resolve({ exit: 127, log: Buffer.from(`${e.message}\n`) }));
+    child.on('close', (code, signal) => resolve({ exit: code ?? (signal ? 128 : 1), signal, log: Buffer.concat(chunks) }));
+  });
+}
+
+async function main(argv, env = process.env) {
+  if (!argv.length) {
+    process.stderr.write('використання: kando-test <команда тестів>\n');
+    return 2;
+  }
+  const dir = cacheDir(env);
+  prune(dir);
+  const k = cacheKey(argv, env);
+  const noCache = env.KANDO_TEST_NO_CACHE === '1';
+  const entryDir = k.key && path.join(dir, k.key);
+
+  if (k.key && !noCache) {
+    const hit = readEntry(entryDir);
+    if (hit) {
+      say(`результат узято з кешу (${describe(hit.meta)}, дерево ${k.tree.slice(0, 7)}); сюїта не запускалась`);
+      process.stdout.write(hit.log);
+      say(`результат узято з кешу (${describe(hit.meta)}): exit=${hit.exit}. Прогнати наново: KANDO_TEST_NO_CACHE=1 kando-test …`);
+      return hit.exit;
+    }
+  }
+
+  const res = await run(argv);
+  if (!k.key) say(`кеш не використано: ${k.reason}`);
+  else if (res.signal) say(`кеш не записано: сюїту перервано (${res.signal})`);
+  else if (res.exit !== 0) say(`кеш не записано: exit=${res.exit} (червоний результат не кешується, наступний виклик прогне сюїту наново)`);
+  else {
+    const meta = { run: env.KANDO_RUN_ID || env.GITHUB_RUN_ID || 'локальний', at: new Date().toISOString(), head: k.head, tree: k.tree, argv };
+    if (noCache) fs.rmSync(entryDir, { recursive: true, force: true });
+    if (writeEntry(entryDir, { exit: res.exit, meta, log: res.log })) say(`результат збережено в кеш (дерево ${k.tree.slice(0, 7)})`);
+  }
+  return res.exit;
+}
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then(code => { process.exitCode = code; });
+}
+
+module.exports = { main, cacheKey, envKey, prune, writeEntry, readEntry, MAX_AGE_MS };
