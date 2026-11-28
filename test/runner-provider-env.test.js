@@ -274,3 +274,17 @@ test('action.yml: claude і claude_custom взаємно виключні, setup
   assert.ok(step('finish').includes("steps.provider.outputs.is_custom == 'true' && steps.claude_custom.outcome || steps.claude.outcome"));
   assert.ok(step('finish').includes("steps.provider.outputs.is_custom == 'true' && steps.claude_custom.outputs.execution_file || steps.claude.outputs.execution_file"));
 });
+
+test('buildChildEnv: API_TIMEOUT_MS 180 с для сторонніх провайдерів, явне значення не перетирається (#50)', () => {
+  const resolved = { baseUrl: 'https://a', authToken: 'tok', isCustom: true };
+  assert.equal(buildChildEnv({ env: {}, resolved }).API_TIMEOUT_MS, '180000');
+  assert.equal(buildChildEnv({ env: { API_TIMEOUT_MS: '' }, resolved }).API_TIMEOUT_MS, '180000');
+  assert.equal(buildChildEnv({ env: { API_TIMEOUT_MS: '900000' }, resolved }).API_TIMEOUT_MS, '900000');
+});
+
+test('buildChildEnv: для нативного Claude API_TIMEOUT_MS не ставиться (#50)', () => {
+  const ce = buildChildEnv({ env: {}, resolved: { baseUrl: '', authToken: '', isCustom: false } });
+  assert.equal(ce.API_TIMEOUT_MS, undefined);
+  const actionYml = fs.readFileSync(path.join(__dirname, '..', 'runner', 'action.yml'), 'utf8');
+  assert.ok(!actionYml.includes('API_TIMEOUT_MS'), 'крок claude (claude-code-action) не має отримувати API_TIMEOUT_MS');
+});

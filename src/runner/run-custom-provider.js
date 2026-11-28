@@ -15,6 +15,11 @@ const { resolveProvider } = require('./provider-env');
 const ALLOWED_TOOLS = 'Bash,Read,Write,Edit,Glob,Grep,WebFetch,TodoWrite,Skill';
 const DISALLOWED_TOOLS = 'ScheduleWakeup,CronCreate,Monitor,RemoteTrigger';
 
+// Таймаут запиту Claude Code до API стороннього провайдера (#50). Типовий 10 хв
+// давав зависання по ~672 с, коли DeepSeek не відповідав на запит; звичайна
+// затримка до першого токена — 1–2 с, тож 3 хв лишають великий запас.
+const CUSTOM_API_TIMEOUT_MS = '180000';
+
 // Промпт передається через stdin (а не позиційним аргументом після `-p`), щоб
 // провідний `-` не сприймався як прапорець CLI і не бився в ліміт MAX_ARG_STRLEN.
 function buildClaudeArgs({ pluginDir, model }) {
@@ -45,6 +50,9 @@ function buildChildEnv({ env, resolved }) {
   delete out.ZAI_API_KEY;
   delete out.OPENROUTER_API_KEY;
   delete out.KANDO_PROMPT;
+  if (resolved.isCustom && !String(env.API_TIMEOUT_MS || '').trim()) {
+    out.API_TIMEOUT_MS = CUSTOM_API_TIMEOUT_MS;
+  }
 
   const botLogin = String(env.KANDO_BOT_LOGIN || '').trim();
   const botId = String(env.KANDO_BOT_ID || '').trim();
@@ -166,6 +174,8 @@ async function runCustomProvider({
 }
 
 if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'claude_custom');
   runCustomProvider({
     env: process.env,
     setOutput: fileOutput(process.env.GITHUB_OUTPUT),

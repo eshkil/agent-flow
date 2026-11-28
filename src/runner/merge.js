@@ -406,6 +406,8 @@ async function runMerge({
 }
 
 if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'merge');
   runMerge({ env: process.env }).catch(e => {
     console.error(`::error::${e.message}`);
     process.exit(1);

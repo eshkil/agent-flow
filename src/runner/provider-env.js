@@ -67,6 +67,8 @@ function checkProvider({ env, setOutput = () => {}, log = console }) {
 }
 
 if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'provider');
   try {
     checkProvider({
       env: process.env,
