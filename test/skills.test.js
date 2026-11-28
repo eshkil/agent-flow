@@ -257,9 +257,9 @@ test('merge: ai:in-progress знімається на гейті, після gh 
   assert.match(failPara, /Виконай крок «Відпустити задачу в Kando»/);
 });
 
-test('плагін: версія 1.2.3', () => {
+test('плагін: версія 1.2.4', () => {
   const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin', '.claude-plugin', 'plugin.json'), 'utf8'));
-  assert.equal(p.version, '1.2.3');
+  assert.equal(p.version, '1.2.4');
 });
 
 // PR лише з документацією: повна сюїта цих змін не перевіряє, а на великому проєкті займає
@@ -731,7 +731,12 @@ for (const name of TEST_RUN_SKILLS) {
     const block = testRunBlock(s);
     assert.ok(s.indexOf('## Прогін тестів') < s.indexOf('## Крок 0'), 'розділ до кроків');
     assert.match(block, /\*\*один раз\*\*/);
-    assert.ok(block.includes('npm test > "$TEST_LOG" 2>&1; echo "exit=$?"; tail -40 "$TEST_LOG"'), 'приклад команди');
+    assert.ok(block.includes('$KT npm test > "$TEST_LOG" 2>&1; echo "exit=$?"; tail -40 "$TEST_LOG"'), 'приклад команди');
+    // #48: обгортка з кешем, якщо є на раннері; без неї — та сама команда.
+    assert.ok(block.includes('KT=$(command -v kando-test || true)'));
+    assert.match(block, /результат узято з кешу/);
+    assert.match(block, /KANDO_TEST_NO_CACHE=1/);
+    assert.match(block, /Незакомічені зміни — кеш не діє/);
     assert.match(block, /grep [^`]*"\$TEST_LOG"/, 'фільтр по файлу');
     assert.match(block, /Не перезапускай сюїту/);
     assert.match(block, /лише після зміни коду/);
