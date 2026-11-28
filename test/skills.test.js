@@ -737,6 +737,7 @@ for (const name of TEST_RUN_SKILLS) {
     assert.match(block, /результат узято з кешу/);
     assert.match(block, /KANDO_TEST_NO_CACHE=1/);
     assert.match(block, /Незакомічені зміни — кеш не діє/);
+    assert.match(block, /Кешується лише зелений прогін/);
     assert.match(block, /grep [^`]*"\$TEST_LOG"/, 'фільтр по файлу');
     // Окремий файл на сесію: дві локальні сесії без RUNNER_TEMP не перезапишуть лог одна одній.
     assert.ok(block.includes('TEST_LOG=$(mktemp "${RUNNER_TEMP:-/tmp}/test-log.XXXXXX")'));

@@ -7,12 +7,16 @@
 // В автоциклі (pr-review → review-triage → pr-review) сюїта часто йде вдруге на тому самому
 // коді. Ключ кешу — `git rev-parse HEAD^{tree}` + тека відносно кореня репо + команда:
 // дерево, а не SHA, бо після rebase без змін у файлах результат той самий.
+// Результат залежить і від того, чого в дереві немає, тож у ключі ще версія Node і змінні
+// REQUIRE_BROWSER (+ імена з KANDO_TEST_KEY_ENV через кому).
+// Кешується лише зелений прогін: червоний може бути збоєм інфраструктури (таймаут під навантаженням,
+// мережа, браузер), і наступне коло пішло б «лагодити» робочий код. Червоне завжди проганяється наново.
 // Брудна робоча копія (`git status --porcelain` не порожній) — кеш не читаємо й не пишемо.
 // Запис — тимчасова тека + rename: читач бачить або повний запис (log, exit, meta), або нічого;
 // з двох паралельних записів лишається перший.
 //
 // Вивід — і при прогоні, і з кешу — у stdout; код виходу — код сюїти.
-// KANDO_TEST_NO_CACHE=1 — прогнати наново (флакі-тест); KANDO_TEST_CACHE — тека кешу
+// KANDO_TEST_NO_CACHE=1 — перевірити зелене наново; KANDO_TEST_CACHE — тека кешу
 // (за замовчуванням ~/.cache/kando-tests); записи, старші за 7 днів, прибираються.
 'use strict';
 
@@ -35,7 +39,12 @@ function cacheDir(env) {
 }
 
 // Ключ або причина, чому кеш не застосовний.
-function cacheKey(argv) {
+function envKey(env) {
+  const names = ['REQUIRE_BROWSER', ...(env.KANDO_TEST_KEY_ENV || '').split(',').map(s => s.trim()).filter(Boolean)];
+  return [process.version, ...[...new Set(names)].sort().map(n => `${n}=${env[n] ?? ''}`)];
+}
+
+function cacheKey(argv, env = process.env) {
   const tree = git(['rev-parse', 'HEAD^{tree}']);
   if (tree === null) return { reason: 'не git-репозиторій або немає коміту' };
   const dirty = git(['status', '--porcelain']);
@@ -44,7 +53,7 @@ function cacheKey(argv) {
   const prefix = (git(['rev-parse', '--show-prefix']) || '').trim();
   const head = (git(['rev-parse', 'HEAD']) || '').trim();
   const t = tree.trim();
-  const key = crypto.createHash('sha256').update(JSON.stringify([t, prefix, argv])).digest('hex').slice(0, 32);
+  const key = crypto.createHash('sha256').update(JSON.stringify([t, prefix, argv, envKey(env)])).digest('hex').slice(0, 32);
   return { key, tree: t, head };
 }
 
@@ -109,7 +118,7 @@ async function main(argv, env = process.env) {
   }
   const dir = cacheDir(env);
   prune(dir);
-  const k = cacheKey(argv);
+  const k = cacheKey(argv, env);
   const noCache = env.KANDO_TEST_NO_CACHE === '1';
   const entryDir = k.key && path.join(dir, k.key);
 
@@ -126,6 +135,7 @@ async function main(argv, env = process.env) {
   const res = await run(argv);
   if (!k.key) say(`кеш не використано: ${k.reason}`);
   else if (res.signal) say(`кеш не записано: сюїту перервано (${res.signal})`);
+  else if (res.exit !== 0) say(`кеш не записано: exit=${res.exit} (червоний результат не кешується, наступний виклик прогне сюїту наново)`);
   else {
     const meta = { run: env.KANDO_RUN_ID || env.GITHUB_RUN_ID || 'локальний', at: new Date().toISOString(), head: k.head, tree: k.tree, argv };
     if (noCache) fs.rmSync(entryDir, { recursive: true, force: true });
@@ -138,4 +148,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; });
 }
 
-module.exports = { main, cacheKey, prune, writeEntry, readEntry, MAX_AGE_MS };
+module.exports = { main, cacheKey, envKey, prune, writeEntry, readEntry, MAX_AGE_MS };

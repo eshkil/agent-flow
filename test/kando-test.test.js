@@ -52,13 +52,31 @@ test('влучання: друге коло на тому самому дере�
   assert.match(second.stdout, /exit=0/);
 });
 
-test('влучання зберігає код виходу червоної сюїти', () => {
-  const { suite, runs, kt } = setup();
-  assert.equal(kt([suite(3)]).status, 3);
+// Рев'ю #55: червоний результат може бути збоєм інфраструктури (таймаут, браузер, мережа);
+// із кешу наступне коло пішло б «виправляти» робочий код.
+test('червоний результат не кешується: наступний виклик проганяє сюїту наново', () => {
+  const { cache, suite, runs, kt } = setup();
+  const r = kt([suite(3)]);
+  assert.equal(r.status, 3);
+  assert.match(r.stdout, /кеш не записано: exit=3/);
+  assert.deepEqual(fs.readdirSync(cache), []);
   const again = kt([suite(3)]);
   assert.equal(again.status, 3);
-  assert.equal(runs(), 1);
-  assert.match(again.stdout, /exit=3/);
+  assert.doesNotMatch(again.stdout, /з кешу/);
+  assert.equal(runs(), 2);
+});
+
+test('середовище в ключі: інша версія Node чи REQUIRE_BROWSER — промах', () => {
+  const { suite, runs, kt } = setup();
+  kt([suite()]);
+  kt([suite()], { REQUIRE_BROWSER: '1' });
+  assert.equal(runs(), 2, 'REQUIRE_BROWSER змінює ключ');
+  kt([suite()], { REQUIRE_BROWSER: '1' });
+  assert.equal(runs(), 2, 'те саме середовище — влучання');
+  kt([suite()], { REQUIRE_BROWSER: '1', KANDO_TEST_KEY_ENV: 'MY_FLAG', MY_FLAG: 'x' });
+  assert.equal(runs(), 3, 'додаткові змінні з KANDO_TEST_KEY_ENV');
+  const { envKey } = require(BIN);
+  assert.equal(envKey({})[0], process.version, 'версія Node у ключі');
 });
 
 test('промах: будь-яка зміна файлів у коміті — сюїта запускається заново', () => {
@@ -110,14 +128,15 @@ test('брудна копія (змінений чи новий файл) — к
   assert.equal(fs.readdirSync(cache).length, 1, 'брудні прогони не записані');
 });
 
-test('KANDO_TEST_NO_CACHE=1 проганяє наново й оновлює запис', () => {
+test('KANDO_TEST_NO_CACHE=1 проганяє зелене наново й оновлює запис', () => {
   const { suite, runs, kt } = setup();
-  kt([suite(1)]);
+  kt([suite(0)]);
   const r = kt([suite(0)], { KANDO_TEST_NO_CACHE: '1' });
   assert.equal(r.status, 0);
   assert.equal(runs(), 2);
+  assert.match(r.stdout, /результат збережено в кеш/);
   const hit = kt([suite(0)]);
-  assert.equal(hit.status, 0, 'у кеші вже новий результат');
+  assert.match(hit.stdout, /з кешу/);
   assert.equal(runs(), 2);
 });
 
