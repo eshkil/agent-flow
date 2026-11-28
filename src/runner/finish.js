@@ -6,6 +6,7 @@ const { detectLimit, readMessages } = require('../limit');
 const { failurePath, fitFailure } = require('./failure');
 const { secretsFrom, mask } = require('./mask');
 const { paths, oidcToken, call, KandoError, FINISH_DELAYS } = require('./kando');
+const { track, collectTimings } = require('./timing');
 
 // steps.claude.outcome: success | failure | cancelled | skipped.
 // skipped (збій setup тощо) для Kando — той самий збій.
@@ -55,8 +56,9 @@ async function finish({ env, fetchImpl = fetch, sleep, delays = FINISH_DELAYS, l
 
   const outcome = outcomeOf(env.CLAUDE_OUTCOME);
   const provider = env.PROVIDER || 'claude';
+  const messages = readMessages(env.EXECUTION_FILE);
   const limit = outcome === 'failure'
-    ? detectLimit(readMessages(env.EXECUTION_FILE), { provider })
+    ? detectLimit(messages, { provider })
     : { limited: false, until: null };
   const numbers = [...new Set([env.ISSUE, env.PR].map(Number).filter(n => Number.isInteger(n) && n > 0))];
   const stuck = await isStuck({ env, numbers, fetchImpl, log });
@@ -71,6 +73,10 @@ async function finish({ env, fetchImpl = fetch, sleep, delays = FINISH_DELAYS, l
     // Після маскування: у межах ліміту Kando, щоб великий tail не зламав увесь /finish.
     if (failure) body.failure = fitFailure(failure);
   }
+  // Куди пішов час (#51). Збій розбору — без поля: підсумок важливіший.
+  const secrets = secretsFrom(env);
+  const timings = collectTimings({ env, messages, mask: s => mask(s, secrets), log });
+  if (timings) body.timings = timings;
   // Перший токен — одразу: без змінних Actions повторювати нема чого. Далі кожна
   // спроба бере новий (OIDC-токен живе кілька хвилин, а повтори — до 10 хв).
   let first = await oidcToken(env, fetchImpl);
@@ -85,6 +91,7 @@ async function finish({ env, fetchImpl = fetch, sleep, delays = FINISH_DELAYS, l
 }
 
 if (require.main === module) {
+  track(process.env, 'finish');
   finish({ env: process.env }).catch(e => {
     // 409 — сторож чи скасування вже закрили запуск: звітувати нема кому.
     if (e instanceof KandoError && e.status === 409) { console.log(`finish: ${e.message}`); return; }
