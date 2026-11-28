@@ -257,9 +257,9 @@ test('merge: ai:in-progress знімається на гейті, після gh 
   assert.match(failPara, /Виконай крок «Відпустити задачу в Kando»/);
 });
 
-test('плагін: версія 1.2.2', () => {
+test('плагін: версія 1.2.3', () => {
   const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin', '.claude-plugin', 'plugin.json'), 'utf8'));
-  assert.equal(p.version, '1.2.2');
+  assert.equal(p.version, '1.2.3');
 });
 
 // PR лише з документацією: повна сюїта цих змін не перевіряє, а на великому проєкті займає
@@ -714,4 +714,38 @@ test('pr-fix: auto — рішення й виконане доопрацюван
   assert.match(sec, /`round` рішення не дорівнює `round` рев'ю з третьої команди/);
   assert.match(sec, /довірений `kando:fix` з тією самою парою `review_head` і `round`, що в рішенні, уже є/);
   assert.doesNotMatch(sec, /довірений `kando:fix` з тим самим `review_head` уже є/);
+});
+
+// #47: агенти проганяли всю сюїту кілька разів поспіль лише щоб інакше відфільтрувати той самий
+// вивід (`npm test | tail`, потім `npm test | grep skip`) — на великому проєкті це десятки хвилин.
+const TEST_RUN_SKILLS = ['pr-review', 'review-triage', 'pr-fix', 'implement', 'bug-agent'];
+const testRunBlock = s => {
+  const i = s.indexOf('\n## Прогін тестів\n');
+  assert.ok(i > 0, 'є розділ «Прогін тестів»');
+  return s.slice(i + 1, s.indexOf('\n## ', i + 1));
+};
+
+for (const name of TEST_RUN_SKILLS) {
+  test(`${name}: повна сюїта — один прогін, вивід у файл, фільтр по файлу`, () => {
+    const s = skill(name);
+    const block = testRunBlock(s);
+    assert.ok(s.indexOf('## Прогін тестів') < s.indexOf('## Крок 0'), 'розділ до кроків');
+    assert.match(block, /\*\*один раз\*\*/);
+    assert.ok(block.includes('npm test > "$TEST_LOG" 2>&1; echo "exit=$?"; tail -40 "$TEST_LOG"'), 'приклад команди');
+    assert.match(block, /grep [^`]*"\$TEST_LOG"/, 'фільтр по файлу');
+    assert.match(block, /Не перезапускай сюїту/);
+    assert.match(block, /лише після зміни коду/);
+    // Команду тестів задає проєкт; правило лише про збереження й читання виводу.
+    assert.match(block, /команду тестів бери з правил проєкту/);
+    assert.match(block, /вони мають пріоритет/);
+  });
+}
+
+test('розділ «Прогін тестів» однаковий у всіх скілах, що ганяють тести', () => {
+  const first = testRunBlock(skill(TEST_RUN_SKILLS[0]));
+  for (const n of TEST_RUN_SKILLS) assert.equal(testRunBlock(skill(n)), first, `розділ у ${n} відрізняється`);
+});
+
+test('кроки з повною сюїтою посилаються на «Прогін тестів»', () => {
+  for (const n of ['implement', 'bug-agent', 'pr-fix']) assert.match(skill(n), /див\. «Прогін тестів»/, n);
 });
