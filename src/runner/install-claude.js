@@ -50,10 +50,9 @@ function hasVersion(exe, version, env, spawn) {
 }
 
 const KEEP = 2;
-// Тека версії, якою користувались недавно, не видаляється, навіть коли вона не серед двох останніх:
-// її шлях міг щойно отримати паралельний запуск. Покинута тимчасова тека — після збою встановлення.
-const IN_USE_MS = 60 * 60e3;
-const STALE_TMP_MS = 60 * 60e3;
+// Теку, якою користувались недавно, не видаляємо: її шлях міг отримати паралельний запуск, а
+// mtime оновлюється лише на старті. Тож межа довша за найдовший запуск (timeout-minutes: 90).
+const IN_USE_MS = 3 * 60 * 60e3;
 
 const rm = dir => fs.rmSync(dir, { recursive: true, force: true });
 const touch = dir => { try { const t = new Date(); fs.utimesSync(dir, t, t); } catch {} };
@@ -81,7 +80,8 @@ function installInto(tmp, version, spawn, log) {
   return null;
 }
 
-// Лишає поточну версію й ще KEEP-1 останніх за часом використання; прибирає покинуті тимчасові теки.
+// Лишає поточну версію й ще KEEP-1 останніх за часом використання; прибирає покинуті тимчасові теки
+// (збій встановлення або запасна копія запуску, див. installClaude).
 function prune(cacheRoot, version, now = Date.now()) {
   let names;
   try { names = fs.readdirSync(cacheRoot); } catch { return; }
@@ -91,7 +91,7 @@ function prune(cacheRoot, version, now = Date.now()) {
     let st;
     try { st = fs.statSync(dir); } catch { continue; }
     if (name.startsWith('.tmp-')) {
-      if (now - st.mtimeMs > STALE_TMP_MS) rm(dir);
+      if (now - st.mtimeMs > IN_USE_MS) rm(dir);
     } else if (VERSION.test(name) && name !== version) {
       versions.push({ dir, mtime: st.mtimeMs });
     }
@@ -102,41 +102,56 @@ function prune(cacheRoot, version, now = Date.now()) {
   }
 }
 
+const stale = (dir, now = Date.now()) => { try { return now - fs.statSync(dir).mtimeMs > IN_USE_MS; } catch { return true; } };
+const tmpName = cacheRoot => path.join(cacheRoot, `.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`);
+
 function installClaude({ version, cacheRoot, spawn = spawnSync, log = console }) {
   if (!VERSION.test(version)) return null;
   const final = path.join(cacheRoot, version);
   const exe = path.join(final, 'claude');
   fs.mkdirSync(cacheRoot, { recursive: true });
 
-  if (fs.existsSync(exe)) {
-    if (hasVersion(exe, version, process.env, spawn)) {
+  if (fs.existsSync(final)) {
+    if (fs.existsSync(exe) && hasVersion(exe, version, process.env, spawn)) {
       log.log(`Claude Code ${version}: з кешу ${exe}`);
       touch(final);
       prune(cacheRoot, version);
       return exe;
     }
-    // Зіпсована тека заважала б rename. Видаляємо лише її: тека без бінарника виникнути не може
-    // (rename атомарний), а порожньою вона була б щойно поставленою чужою копією.
-    log.log(`::warning::Кеш Claude Code ${version} зіпсований: ставлю заново`);
-    rm(final);
+    // Перевірка могла хибно не вдатися під навантаженням, а шлях до цієї теки, можливо, вже віддав
+    // паралельний запуск. Тож недавно використану теку не чіпаємо; давню відсуваємо (rename
+    // атомарний, тож шлях одразу вільний) і видаляємо.
+    log.log(`::warning::Кеш Claude Code ${version} не пройшов перевірку: ставлю заново`);
+    if (stale(final)) {
+      const broken = tmpName(cacheRoot);
+      try { fs.renameSync(final, broken); rm(broken); } catch {}
+    }
   }
 
-  const tmp = path.join(cacheRoot, `.tmp-${process.pid}-${Math.random().toString(36).slice(2, 10)}`);
+  const tmp = tmpName(cacheRoot);
+  let keepTmp = false;
   try {
-    if (!installInto(tmp, version, spawn, log)) return null;
+    const fresh = installInto(tmp, version, spawn, log);
+    if (!fresh) return null;
     try {
       fs.renameSync(tmp, final);
     } catch (e) {
-      // Паралельний запуск встиг першим: його копія тієї самої версії вже на місці.
       if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(e.code)) throw e;
-      log.log(`Claude Code ${version}: паралельний запуск поставив раніше, беру його копію`);
-      if (!fs.existsSync(exe) || !hasVersion(exe, version, process.env, spawn)) return null;
+      // Паралельний запуск встиг першим, або на місці недавня тека, що не пройшла перевірку.
+      if (fs.existsSync(exe) && hasVersion(exe, version, process.env, spawn)) {
+        log.log(`Claude Code ${version}: паралельний запуск поставив раніше, беру його копію`);
+      } else {
+        // Свою копію лишаємо на весь запуск; prune прибере її, коли вона стане давньою.
+        log.log(`Claude Code ${version}: тека в кеші зайнята, працюю з власною копією ${fresh}`);
+        keepTmp = true;
+        return fresh;
+      }
     }
     touch(final);
     prune(cacheRoot, version);
     return exe;
   } finally {
-    rm(tmp);
+    if (!keepTmp) rm(tmp);
   }
 }
 

@@ -122,14 +122,37 @@ test('installClaude: нова версія дії → нова копія пор
   assert.deepEqual(entries(root), ['2.1.318', '2.1.330']);
 });
 
-test('installClaude: копія в кеші не тієї версії → ставиться заново', () => {
+const brokenCache = (root, ageMs) => {
+  const dir = path.join(root, '2.1.318');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'claude'), '2.0.1');
+  const t = new Date(Date.now() - ageMs);
+  fs.utimesSync(dir, t, t);
+  return dir;
+};
+
+test('installClaude: давня копія в кеші не тієї версії → замінюється новою', () => {
   const root = tmp();
-  fs.mkdirSync(path.join(root, '2.1.318'), { recursive: true });
-  fs.writeFileSync(path.join(root, '2.1.318', 'claude'), '2.0.1');
+  brokenCache(root, 4 * 3600e3);
   const calls = [];
   const exe = installClaude({ version: '2.1.318', cacheRoot: root, spawn: okSpawn(calls), log: quiet });
   assert.equal(calls.length, 1);
+  assert.equal(exe, path.join(root, '2.1.318', 'claude'));
   assert.equal(fs.readFileSync(exe, 'utf8'), '2.1.318');
+  assert.deepEqual(entries(root), ['2.1.318']);
+});
+
+test('installClaude: недавня тека не пройшла перевірку → не видаляється, запуск бере власну копію', () => {
+  // --version міг хибно не вдатися під навантаженням, а шлях до теки вже віддано паралельному запуску.
+  const root = tmp();
+  const dir = brokenCache(root, 60e3);
+  const calls = [];
+  const exe = installClaude({ version: '2.1.318', cacheRoot: root, spawn: okSpawn(calls), log: quiet });
+  assert.equal(calls.length, 1);
+  assert.equal(fs.readFileSync(path.join(dir, 'claude'), 'utf8'), '2.0.1', 'чужу теку не чіпали');
+  assert.ok(exe.startsWith(path.join(root, '.tmp-')));
+  assert.equal(fs.readFileSync(exe, 'utf8'), '2.1.318');
+  assert.ok(fs.existsSync(exe), 'власна копія живе весь запуск');
 });
 
 test('installClaude: гонка rename — програвший прибирає свою теку й бере готову копію', () => {
@@ -198,7 +221,7 @@ test('installClaude: код 0, але файла немає → не успіх'
   assert.equal(installClaude({ version: '2.1.318', cacheRoot: tmp(), spawn: () => ({ status: 0 }), log: quiet }), null);
 });
 
-test('prune: лишає поточну й ще одну останню версію, свіжі не чіпає, покинуті .tmp прибирає', () => {
+test('prune: лишає поточну й ще одну останню версію, використані за 3 год не чіпає, давні .tmp прибирає', () => {
   const root = tmp();
   const now = Date.now();
   const day = 24 * 3600e3;
@@ -211,10 +234,10 @@ test('prune: лишає поточну й ще одну останню верс�
   mk('2.1.300', 3 * day);
   mk('2.1.310', 2 * day);
   mk('2.1.315', 60e3);           // друга остання: лишається
-  mk('2.1.320', 30 * 60e3);      // третя, але її пів години тому взяв інший запуск: лишається
+  mk('2.1.320', 2 * 3600e3);     // третя, але її 2 год тому взяв запуск, що ще може йти: лишається
   mk('2.1.330', 5 * day);        // поточна: лишається, хоч і найстаріша
   mk('.tmp-1-old', 2 * day);
-  mk('.tmp-2-live', 60e3);       // встановлення йде зараз
+  mk('.tmp-2-live', 2 * 3600e3); // встановлення чи запасна копія запуску, що ще йде
   mk('notes', 9 * day);          // не наша тека
   prune(root, '2.1.330', now);
   assert.deepEqual(entries(root), ['.tmp-2-live', '2.1.315', '2.1.320', '2.1.330', 'notes']);
