@@ -30,6 +30,8 @@ function preflight({ env, spawn, setOutput = () => {}, log = console }) {
 }
 
 if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'preflight');
   try {
     preflight({ env: process.env, setOutput: fileOutput(process.env.GITHUB_OUTPUT) });
   } catch (e) {

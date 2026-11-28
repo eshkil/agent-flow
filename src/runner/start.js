@@ -41,6 +41,10 @@ async function start({ env, fetchImpl = fetch, setOutput = () => {}, setEnv = ()
 }
 
 if (require.main === module) {
+  // Мітки часу кроків для Kando (#51): start — перший крок, мітки попереднього job не беремо.
+  const timing = require('./timing');
+  fs.rmSync(timing.timingsFile(process.env), { force: true });
+  timing.track(process.env, 'start');
   const addPath = dir => fs.appendFileSync(process.env.GITHUB_PATH, `${dir}\n`);
   start({ env: process.env, setOutput: fileOutput(process.env.GITHUB_OUTPUT), setEnv: fileOutput(process.env.GITHUB_ENV), addPath }).catch(e => {
     console.error(`::error::${e.message}`);

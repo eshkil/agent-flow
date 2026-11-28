@@ -166,6 +166,8 @@ async function runCustomProvider({
 }
 
 if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'claude_custom');
   runCustomProvider({
     env: process.env,
     setOutput: fileOutput(process.env.GITHUB_OUTPUT),

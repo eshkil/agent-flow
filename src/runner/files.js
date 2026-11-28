@@ -119,6 +119,8 @@ function writeFiles(json, root) {
 }
 
 if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'files');
   try {
     const written = writeFiles(process.env.KANDO_FILES_JSON, process.env.GITHUB_WORKSPACE || process.cwd());
     for (const p of written) console.log(`files: записано ${p}`);

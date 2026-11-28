@@ -109,6 +109,8 @@ async function runSetup({ envJson, spawn = nodeSpawn, out = process.stdout, err 
 }
 
 if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'setup');
   runSetup({ envJson: process.env.KANDO_ENV }).catch(e => {
     console.error(`::error::${e.message}`);
     process.exit(1);

@@ -72,6 +72,10 @@ function main({ env = process.env, log = console, install = installClaude } = {}
   fs.appendFileSync(env.GITHUB_OUTPUT, `path=${exe}\n`);
 }
 
-if (require.main === module) main();
+if (require.main === module) {
+  // Мітки часу кроку для Kando (#51).
+  require('./timing').track(process.env, 'claude_install');
+  main();
+}
 
 module.exports = { pinnedVersion, installClaude, main };
