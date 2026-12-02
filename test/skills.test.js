@@ -757,3 +757,17 @@ test('розділ «Прогін тестів» однаковий у всіх 
 test('кроки з повною сюїтою посилаються на «Прогін тестів»', () => {
   for (const n of ['implement', 'bug-agent', 'pr-fix']) assert.match(skill(n), /див\. «Прогін тестів»/, n);
 });
+
+// #59: тікет про текст / підказку / розділ у застосунку (kando-assistant#405) отримав `type:other`,
+// бо рядок `type:other` ловив будь-яку «документацію», а тип визначався до читання коду.
+test('triage: зміна застосунку, зокрема текст у ньому, — feature, а не other; тип перевіряється після читання коду', () => {
+  const s = skill('triage');
+  const step1 = s.slice(s.indexOf('## Крок 1. Класифікуй'), s.indexOf('## Крок 2.'));
+  const row = name => step1.split('\n').find(l => l.startsWith(`| \`${name}\``)) || '';
+  assert.match(row('type:feature'), /текст/, 'feature охоплює тексти, підказки, екрани в застосунку');
+  assert.doesNotMatch(row('type:other'), /\| питання, документація,/, 'other не ловить будь-яку «документацію»');
+  assert.match(row('type:other'), /README/, 'other — лише документація самого репозиторію');
+  const step4 = s.slice(s.indexOf('## Крок 4.'), s.indexOf('## Крок 5.'));
+  assert.match(step4, /`type:other`/, 'після читання коду тип other перевіряється ще раз');
+  assert.match(step4, /`type:feature`/);
+});
