@@ -7,6 +7,7 @@ const { failurePath, fitFailure } = require('./failure');
 const { secretsFrom, mask } = require('./mask');
 const { paths, oidcToken, call, KandoError, FINISH_DELAYS } = require('./kando');
 const { track, collectTimings } = require('./timing');
+const { resetOrigin } = require('./origin');
 
 // steps.claude.outcome: success | failure | cancelled | skipped.
 // skipped (збій setup тощо) для Kando — той самий збій.
@@ -48,11 +49,14 @@ function readFailure(env) {
   } catch { return null; }
 }
 
-async function finish({ env, fetchImpl = fetch, sleep, delays = FINISH_DELAYS, log = console }) {
+async function finish({ env, fetchImpl = fetch, sleep, delays = FINISH_DELAYS, log = console, resetOriginImpl = resetOrigin }) {
   const p = paths(env);
   // Спершу зупиняємо heartbeat: після /finish він отримав би лише 409.
   fs.mkdirSync(p.dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(p.stop, '');
+
+  // Агент уже закінчив: origin з токеном від claude-code-action більше не потрібен (#61).
+  try { resetOriginImpl({ env, log }); } catch (e) { log.log(`origin: ${e.message}`); }
 
   const outcome = outcomeOf(env.CLAUDE_OUTCOME);
   const provider = env.PROVIDER || 'claude';
