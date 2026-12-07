@@ -23,6 +23,10 @@ jobs:
     # Сторонні дії закріплено за SHA: тег автор може переписати, коміт — ні.
     # Раннер eshkil/agent-flow лишається на тезі v2.
     steps:
+      # claude-code-action лишає в origin адресу з токеном. Через чужу адресу checkout стирав би
+      # робочу копію й клонував усе заново (#61). Лише .git у самій теці: батьківський репо не чіпаємо.
+      - name: Повернути origin перед checkout
+        run: if [ -d .git ]; then git remote set-url origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 2>/dev/null || true; fi
       # Токен у git не лишаємо: далі його видає git-credential-kando.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }

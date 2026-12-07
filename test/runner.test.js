@@ -357,6 +357,28 @@ test('finish: кладе stop-файл для heartbeat раніше, ніж і�
   assert.equal(stopAtCall, true);
 });
 
+// #61: інакше наступний checkout стирає робочу копію й клонує все заново, а токен
+// лежить у .git/config до наступного запуску.
+for (const outcome of ['success', 'failure']) {
+  test(`finish (${outcome}): повертає origin без токена в робочій копії`, async () => {
+    const ws = tmp();
+    spawnSync('git', ['init', '-q'], { cwd: ws });
+    spawnSync('git', ['remote', 'add', 'origin', 'https://x-access-token:ghs_tok@github.com/acme/app.git'], { cwd: ws });
+    const env = baseEnv(tmp(), { CLAUDE_OUTCOME: outcome, GITHUB_WORKSPACE: ws, GITHUB_SERVER_URL: 'https://github.com' });
+    const f = fakeFetch({ routes: { '/finish': json(200, { status: 'succeeded' }) } });
+    await finish({ env, fetchImpl: f, log: silent });
+    const url = spawnSync('git', ['config', '--local', '--get', 'remote.origin.url'], { cwd: ws, encoding: 'utf8' }).stdout.trim();
+    assert.equal(url, 'https://github.com/acme/app');
+  });
+}
+
+test('finish: збій скидання origin не ламає підсумок', async () => {
+  const env = baseEnv(tmp(), { CLAUDE_OUTCOME: 'success' });
+  const f = fakeFetch({ routes: { '/finish': json(200, { status: 'succeeded' }) } });
+  const { res } = await finish({ env, fetchImpl: f, log: silent, resetOriginImpl: () => { throw new Error('boom'); } });
+  assert.equal(res.status, 'succeeded');
+});
+
 test('finish: stuck=true, якщо на задачі лишився ai:in-progress (перевіряє issue і pr)', async () => {
   const dir = tmp();
   const env = baseEnv(dir, { CLAUDE_OUTCOME: 'success', ISSUE: '5', PR: '9' });
