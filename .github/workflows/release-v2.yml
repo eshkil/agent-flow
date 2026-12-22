@@ -1,0 +1,118 @@
+# Тести на кожен PR, а після мерджу в main — перенесення тега v2 на новий коміт.
+#
+# v2 — це раннер і скіли агента в УСІХ підключених репозиторіях, тож мердж у main тут і є реліз.
+# Тег переноситься, лише якщо:
+#   1. тести на цьому коміті main пройшли;
+#   2. пуш зробила людина, а бот — лише мерджем PR, схваленого людиною на його head (Approve в
+#      GitHub чи «✓ Схвалено» Kando App). Та сама логіка, що в deploy.yml репо kando-board (INF-01);
+#   3. коміт досі вершина main і йде після поточного v2. Інакше v2 перенесе новіший запуск.
+# Кожен реліз отримує ще й незмінний тег v2-<дата>-<sha>: це точки відкату (див. README).
+#
+# Чому власний тег релізу, а не «v2-before-…» на старий коміт: GITHUB_TOKEN не може ставити тег на
+# коміт, чиї .github/workflows не збігаються з вершиною жодної гілки. Після PR, що міняє
+# workflow, старий коміт саме такий, а новий — вершина main, і його позначити можна.
+#
+# Скрипт — прямо тут: workflow-файли токен App агента змінити не може, а файл у src/ міг би.
+# Раннер — ubuntu-latest: репо публічне, тож хвилини безкоштовні, а self-hosted для PR у публічному
+# репо небезпечний і спільний з агентом. Тести: test/release-v2.test.js.
+name: Release v2
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '20' }
+      - run: npm test
+
+  move-v2:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: release-v2
+      cancel-in-progress: false
+    # Коду репо ця джоба не бере: токен із правом запису бачить лише скрипт нижче.
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Перенести v2 на цей коміт
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KANDO_APP_BOT: kando-board-app[bot]
+        run: |
+          node --input-type=module <<'MOVE'
+          // --- move-v2:start ---
+          import { appendFileSync } from 'node:fs';
+          const env = process.env;
+          const repo = env.GITHUB_REPOSITORY, sha = env.GITHUB_SHA, actor = env.GITHUB_ACTOR || '';
+          const short = s => s.slice(0, 7);
+          const isBotLogin = login => !login || /\[bot\]$/i.test(login);
+          const isHuman = user => !!user && user.type === 'User' && !isBotLogin(user.login);
+          const report = msg => {
+            console.log(msg);
+            if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${msg}\n`);
+          };
+          const skip = msg => { report(`v2 не переносимо: ${msg}`); process.exit(0); };
+          const fail = msg => { report(`::error::v2 не перенесено: ${msg}`); process.exit(1); };
+
+          async function gh(path, { method = 'GET', body, allow404 = false } = {}) {
+            const res = await fetch(`${env.GITHUB_API_URL || 'https://api.github.com'}/repos/${repo}${path}`, {
+              method,
+              headers: {
+                authorization: `Bearer ${env.GH_TOKEN}`,
+                accept: 'application/vnd.github+json',
+                'x-github-api-version': '2022-11-28',
+              },
+              body: body && JSON.stringify(body),
+            });
+            if (allow404 && res.status === 404) return null;
+            if (!res.ok) fail(`${method} ${path}: HTTP ${res.status} ${await res.text()}`);
+            return res.json();
+          }
+
+          // Гейт: бот може випустити реліз лише мерджем PR, який схвалила людина.
+          if (isBotLogin(actor)) {
+            const merged = (await gh(`/commits/${sha}/pulls`))
+              .find(p => p.merged_at && p.merge_commit_sha === sha && p.base?.ref === 'main');
+            if (!merged) fail(`${actor} запушив ${short(sha)} у main не мерджем PR`);
+            const head = (await gh(`/pulls/${merged.number}`)).head.sha;
+            const reviews = await gh(`/pulls/${merged.number}/reviews?per_page=100`);
+            const approved = reviews.some(r => r.commit_id === head && (
+              (r.state === 'APPROVED' && isHuman(r.user))
+              || (r.user?.login === env.KANDO_APP_BOT
+                && head.startsWith((r.body || '').match(/^✓ Схвалено @[\w-]+ у Kando на коміті ([0-9a-f]{7,40})\b/)?.[1] ?? '-'))
+            ));
+            if (!approved) fail(`PR #${merged.number} змерджив ${actor} без схвалення людини на коміті ${short(head)}`);
+          }
+
+          const tip = (await gh('/git/ref/heads/main')).object.sha;
+          if (tip !== sha) skip(`у main уже новіший коміт ${short(tip)}, його запуск і перенесе тег`);
+
+          const { status, base_commit: old } = await gh(`/compare/v2...${sha}`);
+          if (status === 'identical') skip('він уже на цьому коміті');
+          if (status !== 'ahead') fail(`поточний v2 (${short(old.sha)}) не є предком ${short(sha)}, перевірте вручну`);
+
+          // Спершу точка відкату, потім v2: збій посередині не лишить реліз без власного тега.
+          const day = (await gh(`/git/commits/${sha}`)).committer.date.slice(0, 10).replaceAll('-', '');
+          const release = `v2-${day}-${short(sha)}`;
+          if (!await gh(`/git/ref/tags/${release}`, { allow404: true })) {
+            await gh('/git/refs', { method: 'POST', body: { ref: `refs/tags/${release}`, sha } });
+          }
+          await gh('/git/refs/tags/v2', { method: 'PATCH', body: { sha, force: true } });
+          report(`✓ v2 перенесено: ${old.sha} → ${sha} (тег релізу ${release})`);
+          // --- move-v2:end ---
+          MOVE
