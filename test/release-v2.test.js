@@ -36,7 +36,8 @@ const state = (over = {}) => ({
 const mergedPr = (reviews, base = 'main') => state({
   [`/commits/${SHA}/pulls`]: [{ number: 7, merged_at: '2026-12-22T00:00:00Z', merge_commit_sha: SHA, base: { ref: base } }],
   '/pulls/7': { head: { sha: HEAD } },
-  '/pulls/7/reviews?per_page=100': reviews,
+  '/pulls/7/reviews?per_page=100&page=1': reviews.slice(0, 100),
+  '/pulls/7/reviews?per_page=100&page=2': reviews.slice(100),
 });
 
 function run(routes, actor = 'eshkil') {
@@ -44,8 +45,8 @@ function run(routes, actor = 'eshkil') {
     input: FAKE_FETCH + script,
     encoding: 'utf8',
     env: {
-      PATH: process.env.PATH, GITHUB_REPOSITORY: 'eshkil/agent-flow', GITHUB_SHA: SHA, GITHUB_ACTOR: actor,
-      GITHUB_API_URL: 'https://api.github.test', GH_TOKEN: 't', KANDO_APP_BOT: BOT, FAKE_GH: JSON.stringify(routes),
+      PATH: process.env.PATH, GITHUB_REPOSITORY: 'eshkil/agent-flow', GITHUB_SHA: SHA, GITHUB_ACTOR: BOT, GITHUB_TRIGGERING_ACTOR: actor,
+      GITHUB_API_URL: 'https://api.github.test', GH_TOKEN: 't', FAKE_GH: JSON.stringify(routes),
     },
   });
   const out = res.stdout + res.stderr;
@@ -91,27 +92,41 @@ test('GitHub відмовив у тезі релізу — v2 не чіпаєм�
   assert.deepEqual(r.writes, [MARK]);
 });
 
-test('мердж ботом: потрібне схвалення людини на поточному head', () => {
-  const human = { login: 'eshkil', type: 'User' };
-  const app = { login: BOT, type: 'Bot' };
-  const body = `✓ Схвалено @eshkil у Kando на коміті ${HEAD.slice(0, 7)}`;
-  for (const review of [
-    { state: 'APPROVED', commit_id: HEAD, user: human },
-    { state: 'COMMENTED', commit_id: HEAD, user: app, body },
-  ]) assert.deepEqual(run(mergedPr([review]), BOT).writes, [MARK, MOVE]);
+const approve = { state: 'APPROVED', commit_id: HEAD, user: { login: 'eshkil', type: 'User' }, author_association: 'OWNER' };
 
-  for (const review of [
-    { state: 'APPROVED', commit_id: OLD, user: human },
-    { state: 'APPROVED', commit_id: HEAD, user: { login: 'other[bot]', type: 'Bot' } },
-    { state: 'COMMENTED', commit_id: HEAD, user: human, body },
-    { state: 'COMMENTED', commit_id: HEAD, user: app, body: 'Рев\'ю без зауважень' },
-    { state: 'COMMENTED', commit_id: HEAD, user: app, body: body.replace(/bbbbbbb$/, 'ccccccc') },
-  ]) blocked(run(mergedPr([review]), BOT));
+test('мердж ботом: потрібен Approve власника чи співавтора на поточному head', () => {
+  assert.deepEqual(run(mergedPr([approve]), BOT).writes, [MARK, MOVE]);
+  for (const over of [
+    { commit_id: OLD },
+    { state: 'COMMENTED' },
+    { author_association: 'NONE' },
+    { author_association: 'CONTRIBUTOR' },
+    { user: { login: 'other[bot]', type: 'Bot' } },
+  ]) blocked(run(mergedPr([{ ...approve, ...over }]), BOT));
+});
+
+test('«✓ Схвалено» від Kando App не рахується, але людина випускає реліз повторним запуском', () => {
+  const routes = mergedPr([{
+    state: 'COMMENTED', commit_id: HEAD, user: { login: BOT, type: 'Bot' }, author_association: 'NONE',
+    body: `✓ Схвалено @eshkil у Kando на коміті ${HEAD.slice(0, 7)}`,
+  }]);
+  const r = run(routes, BOT);
+  blocked(r);
+  assert.match(r.out, /Re-run failed jobs/);
+  assert.deepEqual(run(routes, 'eshkil').writes, [MARK, MOVE]);
+});
+
+test('рахується останній відгук людини, зокрема з другої сторінки', () => {
+  const changes = { ...approve, state: 'CHANGES_REQUESTED' };
+  const comments = Array(100).fill({ ...approve, state: 'COMMENTED' });
+  blocked(run(mergedPr([approve, changes]), BOT));
+  blocked(run(mergedPr([approve, ...comments, changes]), BOT));
+  assert.deepEqual(run(mergedPr([changes, ...comments, approve]), BOT).writes, [MARK, MOVE]);
 });
 
 test('бот без PR у main чи без відповіді GitHub — зупинка', () => {
   blocked(run(state({ [`/commits/${SHA}/pulls`]: [] }), BOT));
-  blocked(run(mergedPr([{ state: 'APPROVED', commit_id: HEAD, user: { login: 'eshkil', type: 'User' } }], 'release'), BOT));
+  blocked(run(mergedPr([approve], 'release'), BOT));
   blocked(run({}, BOT));
 });
 

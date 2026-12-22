@@ -3,8 +3,10 @@
 # v2 — це раннер і скіли агента в УСІХ підключених репозиторіях, тож мердж у main тут і є реліз.
 # Тег переноситься, лише якщо:
 #   1. тести на цьому коміті main пройшли;
-#   2. пуш зробила людина, а бот — лише мерджем PR, схваленого людиною на його head (Approve в
-#      GitHub чи «✓ Схвалено» Kando App). Та сама логіка, що в deploy.yml репо kando-board (INF-01);
+#   2. пуш зробила людина, а бот — лише мерджем PR, який на його head схвалив у GitHub (Approve)
+#      власник чи співавтор репо. Коментар «✓ Схвалено … у Kando» не рахується: його лишає той самий
+#      App, під яким працює агент, тож агент міг би написати його сам. Реліз такого PR людина
+#      випускає кнопкою «Re-run failed jobs» у цьому запуску: тоді запуск уже її;
 #   3. коміт досі вершина main і йде після поточного v2. Інакше v2 перенесе новіший запуск.
 # Кожен реліз отримує ще й незмінний тег v2-<дата>-<sha>: це точки відкату (див. README).
 #
@@ -52,16 +54,15 @@ jobs:
       - name: Перенести v2 на цей коміт
         env:
           GH_TOKEN: ${{ github.token }}
-          KANDO_APP_BOT: kando-board-app[bot]
         run: |
           node --input-type=module <<'MOVE'
           // --- move-v2:start ---
           import { appendFileSync } from 'node:fs';
           const env = process.env;
-          const repo = env.GITHUB_REPOSITORY, sha = env.GITHUB_SHA, actor = env.GITHUB_ACTOR || '';
+          const repo = env.GITHUB_REPOSITORY, sha = env.GITHUB_SHA, actor = env.GITHUB_TRIGGERING_ACTOR || '';
           const short = s => s.slice(0, 7);
           const isBotLogin = login => !login || /\[bot\]$/i.test(login);
-          const isHuman = user => !!user && user.type === 'User' && !isBotLogin(user.login);
+          const isTeam = r => r.user?.type === 'User' && ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(r.author_association);
           const report = msg => {
             console.log(msg);
             if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${msg}\n`);
@@ -90,13 +91,18 @@ jobs:
               .find(p => p.merged_at && p.merge_commit_sha === sha && p.base?.ref === 'main');
             if (!merged) fail(`${actor} запушив ${short(sha)} у main не мерджем PR`);
             const head = (await gh(`/pulls/${merged.number}`)).head.sha;
-            const reviews = await gh(`/pulls/${merged.number}/reviews?per_page=100`);
-            const approved = reviews.some(r => r.commit_id === head && (
-              (r.state === 'APPROVED' && isHuman(r.user))
-              || (r.user?.login === env.KANDO_APP_BOT
-                && head.startsWith((r.body || '').match(/^✓ Схвалено @[\w-]+ у Kando на коміті ([0-9a-f]{7,40})\b/)?.[1] ?? '-'))
-            ));
-            if (!approved) fail(`PR #${merged.number} змерджив ${actor} без схвалення людини на коміті ${short(head)}`);
+            // Рахується останній відгук кожної людини: пізніший CHANGES_REQUESTED скасовує її Approve.
+            const last = new Map();
+            for (let page = 1, batch; !batch || batch.length === 100; page++) {
+              batch = await gh(`/pulls/${merged.number}/reviews?per_page=100&page=${page}`);
+              for (const r of batch) if (isTeam(r) && r.state !== 'COMMENTED') last.set(r.user.login, r);
+            }
+            const verdicts = [...last.values()];
+            if (verdicts.some(r => r.state === 'CHANGES_REQUESTED')) fail(`у PR #${merged.number} людина просить зміни`);
+            if (!verdicts.some(r => r.state === 'APPROVED' && r.commit_id === head)) {
+              fail(`PR #${merged.number} змерджив ${actor} без Approve людини в GitHub на коміті ${short(head)}. `
+                + 'Щоб випустити реліз, натисніть «Re-run failed jobs» у цьому запуску.');
+            }
           }
 
           const tip = (await gh('/git/ref/heads/main')).object.sha;
