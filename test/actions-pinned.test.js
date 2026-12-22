@@ -5,7 +5,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const FILES = ['templates/kando-agent.yml', 'runner/action.yml', '.github/workflows/kando-agent.yml'];
+const FILES = ['templates/kando-agent.yml', 'runner/action.yml', '.github/workflows/kando-agent.yml', '.github/workflows/release-v2.yml'];
 
 for (const file of FILES) {
   test(`${file}: сторонні дії закріплено за SHA`, () => {
