@@ -27,7 +27,7 @@ allowed-tools: Bash(*/bin/kando-session *), Bash(*/bin/kando-session" *)
 `REPO`, `PR`, `ISSUE` (може бути відсутнім) — з першого рядка запиту.
 
 ```bash
-gh pr view $PR -R "$REPO" --json state,isDraft,mergeable,headRefName,headRefOid,labels,reviews,closingIssuesReferences
+gh pr view $PR -R "$REPO" --json state,isDraft,mergeable,headRefName,headRefOid,labels,reviews,body,closingIssuesReferences
 ```
 
 ## Крок: взяти задачу в Kando
@@ -118,7 +118,10 @@ gh pr edit $PR -R "$REPO" --remove-label ai:in-progress
 
 ## Крок 3. Задача
 
-Для кожного issue з `closingIssuesReferences` (або `ISSUE` із запиту):
+Якщо в тілі PR є маркер `<!-- kando:part {"v":1,"part":N,"of":M,"issue":…} -->` і `N` < `M`, це лише частина
+задачі: цей issue **не закривай** і пропусти крок (наступну частину запускає Kando або людина).
+
+Інакше для кожного issue з `closingIssuesReferences` (або `ISSUE` із запиту):
 
 ```bash
 gh issue view <N> -R "$REPO" --json state -q .state

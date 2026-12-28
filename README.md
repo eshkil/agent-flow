@@ -124,6 +124,7 @@ Kando може вести PR автоматично: `pr-review` → `review-tri
 - `kando:review` — `{"v":1,"round":<N>,"head":"<sha>","findings":[{"id":"R1","severity":"blocking","path":"…","line":1,"title":"…"}]}`; `severity` — `blocking` або `minor`; `path` і `line` — `null` для зауваження без місця (напр. «немає тесту»).
 - `kando:triage` — `{"v":1,"round":<N>,"review_head":"<sha>","decisions":[{"id":"R1","decision":"fix","rule":"P1","reason":"…"}]}`; `decision` — `fix`, `skip` або `human`.
 - `kando:fix` — `{"v":1,"round":<N>,"review_head":"<sha>","fixed":["R1"],"not_fixed":[{"id":"R2","reason":"…"}]}`; `review_head` — той самий, що в виконаному `kando:triage`.
+- `kando:part` — `{"v":1,"part":<N>,"of":<M>,"issue":<номер тікета>}`; стоїть не в коментарі, а в кінці тіла PR кожної частини задачі з кількох PR (рівно один, без підпису). `implement` ставить його в кожній частині, а `Fixes` — лише в останній; `merge` при `part` < `of` задачу не закриває, а Kando після мерджу частини запускає наступну.
 
 Ідентифікатори: `R<n>` — зауваження рев'ю (наскрізно в межах PR); `H<n>` — коментарі людей із правом запису, написані після розбору попереднього кола
 (якщо його немає — після останнього коментаря агента перед поточним рев'ю), наскрізно в межах PR; `CI` і `CONFLICT` — із рядків «Зауваження Kando».
