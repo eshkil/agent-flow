@@ -781,6 +781,12 @@ test('implement: задача з кількох частин — маркер ka
   assert.match(s, /Усі частини вже в `\$BASE` — PR не відкривай/);
 });
 
+test('implement: змерджені частини — лише PR з маркером kando:part цієї задачі', () => {
+  const s = skill('implement');
+  assert.ok(!s.includes('in:title,body'), 'пошук лише за числом ловить сторонні PR');
+  assert.ok(s.includes(`select(.body | test("kando:part \\\\{[^}]*\\"issue\\":'"$ISSUE"'[,}]"))`), 'фільтр за маркером');
+});
+
 test('merge: не остання частина задачі не закриває issue', () => {
   const s = skill('merge');
   const step = s.slice(s.indexOf('## Крок 3. Задача'));

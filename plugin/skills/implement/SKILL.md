@@ -160,7 +160,14 @@ gh issue view $ISSUE -R "$REPO" --comments
 **одну** частину:
 
 - Визнач, яка наступна: коментарі `## 🛠 Реалізація: частина …` у тікеті, змерджені PR цієї задачі
-  (`gh pr list -R "$REPO" --state merged --search "$ISSUE in:title,body"`) і код у `origin/$BASE`.
+  і код у `origin/$BASE`. Частиною задачі рахуй лише PR з маркером `kando:part`, де `"issue"` — `$ISSUE`:
+  пошук за числом знаходить і PR, де воно лише згадане (номер іншого PR чи задачі).
+
+  ```bash
+  gh pr list -R "$REPO" --state merged --search "$ISSUE in:body" --limit 100 --json number,title,body \
+    --jq '.[] | select(.body | test("kando:part \\{[^}]*\"issue\":'"$ISSUE"'[,}]")) | {number, title}'
+  ```
+
   Уже зроблене не переробляй. Рядок «автоматичний старт наступної частини» у «Контексті запуску»
   каже, яку частину щойно змерджено.
 - Кількість частин бери зі специфікації й не міняй між запусками.
