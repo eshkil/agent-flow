@@ -257,9 +257,9 @@ test('merge: ai:in-progress знімається на гейті, після gh 
   assert.match(failPara, /Виконай крок «Відпустити задачу в Kando»/);
 });
 
-test('плагін: версія 1.2.5', () => {
+test('плагін: версія 1.3.0', () => {
   const p = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin', '.claude-plugin', 'plugin.json'), 'utf8'));
-  assert.equal(p.version, '1.2.5');
+  assert.equal(p.version, '1.3.0');
 });
 
 // PR лише з документацією: повна сюїта цих змін не перевіряє, а на великому проєкті займає
@@ -770,4 +770,20 @@ test('triage: зміна застосунку, зокрема текст у нь
   const step4 = s.slice(s.indexOf('## Крок 4.'), s.indexOf('## Крок 5.'));
   assert.match(step4, /`type:other`/, 'після читання коду тип other перевіряється ще раз');
   assert.match(step4, /`type:feature`/);
+});
+
+// Kando (backend/agent/parts.js) після мерджу частини з цим маркером сам запускає наступну.
+test('implement: задача з кількох частин — маркер kando:part, Fixes лише в останній', () => {
+  const s = skill('implement');
+  assert.ok(s.includes('<!-- kando:part {"v":1,"part":<N>,"of":<M>,"issue":<номер тікета>} -->'), 'формат маркера');
+  assert.match(s, /`Fixes #\$ISSUE` став лише в останній частині/);
+  assert.match(s, /за один запуск роби\s+\*\*одну\*\* частину/);
+  assert.match(s, /Усі частини вже в `\$BASE` — PR не відкривай/);
+});
+
+test('merge: не остання частина задачі не закриває issue', () => {
+  const s = skill('merge');
+  const step = s.slice(s.indexOf('## Крок 3. Задача'));
+  assert.match(step, /kando:part/);
+  assert.match(step, /`N` < `M`[\s\S]*\*\*не закривай\*\*/);
 });
