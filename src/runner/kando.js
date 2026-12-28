@@ -45,8 +45,16 @@ async function oidcToken(env, fetchImpl = fetch) {
   return value;
 }
 
+// foreign — відповів не Kando, а хтось перед ним (WAF хостингу).
 class KandoError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, { foreign = false } = {}) { super(message); this.status = status; this.foreign = foreign; }
+}
+
+// Kando завжди пояснює 403 полем error. Без нього це сторінка захисту перед Kando:
+// заголовки кажуть, чия вона (cf-ray потрібен підтримці хостингу).
+function foreignSource(res) {
+  const seen = ['server', 'cf-ray'].flatMap(h => { const v = res.headers?.get?.(h); return v ? [`${h}=${v}`] : []; });
+  return ` (відповідь не від Kando${seen.length ? `: ${seen.join(', ')}` : ''})`;
 }
 
 // 5xx і мережа — повторюємо (Kando міг рестартувати), 4xx — відповідь остаточна.
@@ -66,7 +74,9 @@ async function call(kandoUrl, route, body, { oidc, fetchImpl = fetch, sleep = sl
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) return data;
-      last = new KandoError(res.status, `${route}: HTTP ${res.status}${data?.error ? ` — ${data.error}` : ''}`);
+      const foreign = res.status === 403 && !data?.error;
+      const why = data?.error ? ` — ${data.error}` : foreign ? foreignSource(res) : '';
+      last = new KandoError(res.status, `${route}: HTTP ${res.status}${why}`, { foreign });
       if (res.status < 500) throw last;
     } catch (e) {
       if (e instanceof KandoError && e.status < 500) throw e;
