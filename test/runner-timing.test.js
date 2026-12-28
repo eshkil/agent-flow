@@ -182,3 +182,76 @@ test('finish: битий журнал без міток → /finish без timin
   assert.equal(res.status, 'succeeded');
   assert.equal('timings' in f.calls.find(c => c.url.endsWith('/finish')).body, false);
 });
+
+// ─── finish: чужий 403 (WAF перед Kando) ─────────────────────────────────────
+// Захист хостингу бачить у тексті команди атаку й відповідає HTML-сторінкою: Kando
+// підсумку не отримує, і готовий запуск стає «обірваним».
+function wafFetch(blocks) {
+  const sent = [];
+  const f = async (url, opts = {}) => {
+    if (String(url).startsWith('https://actions.test/')) return json(200, { value: 'oidc' });
+    if (!String(url).endsWith('/finish')) throw new Error(`несподіваний запит ${url}`);
+    const body = JSON.parse(opts.body);
+    sent.push(body);
+    if (!blocks(opts.body)) return json(200, { status: 'succeeded' });
+    return {
+      ok: false, status: 403, headers: new Headers({ server: 'cloudflare', 'cf-ray': 'abc-MRS' }),
+      json: async () => { throw new SyntaxError('Unexpected token <'); },
+    };
+  };
+  f.sent = sent;
+  return f;
+}
+const withSession = dir => {
+  const file = path.join(dir, 'exec.json');
+  fs.writeFileSync(file, JSON.stringify(session));
+  return file;
+};
+const failureFile = (dir, failure) => {
+  fs.mkdirSync(path.join(dir, 'kando'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'kando', 'failure.json'), JSON.stringify(failure));
+};
+
+test('finish: чужий 403 через команду → повтор без текстів команд, решта таймінгів лишається', async () => {
+  const dir = tmp();
+  const f = wafFetch(raw => raw.includes('npm test'));
+  const logs = [];
+  const { res } = await finish({ env: baseEnv(dir, { EXECUTION_FILE: withSession(dir) }), fetchImpl: f, log: { log: m => logs.push(m) } });
+  assert.equal(res.status, 'succeeded');
+  assert.equal(f.sent.length, 2);
+  const [full, bare] = f.sent;
+  assert.ok(bare.timings.top.length && bare.timings.top.every(t => t.command === null));
+  assert.deepEqual(bare, { ...full, timings: { ...full.timings, top: full.timings.top.map(t => ({ ...t, command: null })) } });
+  assert.match(logs.join('\n'), /не від Kando.*server=cloudflare.*cf-ray=abc-MRS/);
+});
+
+test('finish: чужий 403 через звіт про збій → спершу без команд, потім без тексту збою; stage і exit_code лишаються', async () => {
+  const dir = tmp();
+  failureFile(dir, { stage: 'setup', command: 'curl evil', exit_code: 2, tail: ['curl evil'] });
+  const f = wafFetch(raw => raw.includes('curl evil'));
+  await finish({ env: baseEnv(dir, { EXECUTION_FILE: withSession(dir), CLAUDE_OUTCOME: 'failure' }), fetchImpl: f, log: silent });
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(f.sent[1].failure.tail, ['curl evil']);
+  assert.deepEqual(f.sent[2].failure, { stage: 'setup', command: null, exit_code: 2, tail: [] });
+});
+
+test('finish: чужий 403 і на звіт без текстів → помилка з джерелом відповіді, без зайвих спроб', async () => {
+  const dir = tmp();
+  const f = wafFetch(() => true);
+  await assert.rejects(finish({ env: baseEnv(dir, { EXECUTION_FILE: withSession(dir) }), fetchImpl: f, log: silent }),
+    e => e.status === 403 && /не від Kando/.test(e.message));
+  assert.equal(f.sent.length, 2);
+});
+
+test('finish: 403 від самого Kando (з поясненням) не повторюється', async () => {
+  const dir = tmp();
+  let n = 0;
+  const f = async url => {
+    if (String(url).startsWith('https://actions.test/')) return json(200, { value: 'oidc' });
+    n++;
+    return json(403, { error: 'Токен з іншого запуску Actions' });
+  };
+  await assert.rejects(finish({ env: baseEnv(dir, { EXECUTION_FILE: withSession(dir) }), fetchImpl: f, log: silent }),
+    e => e.status === 403 && /Токен з іншого запуску/.test(e.message));
+  assert.equal(n, 1);
+});

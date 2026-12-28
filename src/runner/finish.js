@@ -49,6 +49,20 @@ function readFailure(env) {
   } catch { return null; }
 }
 
+// Тіла /finish від повного до найбіднішого. WAF перед Kando приймає тексти команд
+// (vite … & curl …) за атаку й відповідає 403, тож підсумок важливіший за тексти:
+// спершу прибираємо команди з таймінгів, потім команду й вивід зі звіту про збій.
+function bodyVariants(body) {
+  const out = [body];
+  if (body.timings?.top?.some(t => t.command != null)) {
+    out.push({ ...body, timings: { ...body.timings, top: body.timings.top.map(t => ({ ...t, command: null })) } });
+  }
+  if (body.failure && (body.failure.command != null || body.failure.tail?.length)) {
+    out.push({ ...out.at(-1), failure: { ...body.failure, command: null, tail: [] } });
+  }
+  return out;
+}
+
 async function finish({ env, fetchImpl = fetch, sleep, delays = FINISH_DELAYS, log = console, resetOriginImpl = resetOrigin }) {
   const p = paths(env);
   // Спершу зупиняємо heartbeat: після /finish він отримав би лише 409.
@@ -89,7 +103,17 @@ async function finish({ env, fetchImpl = fetch, sleep, delays = FINISH_DELAYS, l
     first = null;
     return t;
   };
-  const res = await call(env.KANDO_URL, `/api/agent/runs/${env.KANDO_RUN_ID}/finish`, body, { oidc, fetchImpl, sleep, delays });
+  const variants = bodyVariants(body);
+  let res;
+  for (const [i, variant] of variants.entries()) {
+    try {
+      res = await call(env.KANDO_URL, `/api/agent/runs/${env.KANDO_RUN_ID}/finish`, variant, { oidc, fetchImpl, sleep, delays });
+      break;
+    } catch (e) {
+      if (!e.foreign || i === variants.length - 1) throw e;
+      log.log(`finish: ${e.message}; повторюю з меншим звітом, без текстів команд`);
+    }
+  }
   log.log(`Kando: підсумок ${outcome}${stuck ? ' (завис ai:in-progress)' : ''}${limit.limited ? ` (ліміт ${provider === 'claude' ? 'Claude' : provider})` : ''}${missing.length ? ` (немає утиліт: ${missing.join(', ')})` : ''} → ${res.status}`);
   return { body, res };
 }
